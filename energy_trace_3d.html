@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>3D Energy Trace and Wall Chart Demo</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: Arial, sans-serif; }
+        #three-container { 
+            position: absolute; 
+            top: 0; left: 0; 
+            width: 100%; 
+            height: 100%; 
+        }
+        #controls {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            padding: 15px;
+            background: rgba(0, 0, 0, 0.7);
+            border-radius: 8px;
+            text-align: center;
+            color: white;
+        }
+        #controls button {
+            padding: 10px 15px;
+            margin: 5px;
+            border: none;
+            cursor: pointer;
+            color: white;
+            border-radius: 5px;
+            font-weight: bold;
+            transition: transform 0.1s;
+        }
+        #controls button:active {
+            transform: scale(0.95);
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+    <div id="three-container"></div>
+
+    <div id="controls">
+        <h3>Simulate "Stepping on Zone" (Click to trigger energy trace)</h3>
+        <button data-action="0" style="background-color: #FF4500;">Generate Image</button>
+        <button data-action="1" style="background-color: #FF8C00;">Ask ChatGPT</button>
+        <button data-action="2" style="background-color: #FFD700;">Stream Content</button>
+        <button data-action="3" style="background-color: #90EE90;">Search Internet</button>
+        <button data-action="4" style="background-color: #1E90FF;">Translate Text</button>
+        <button data-action="5" style="background-color: #87CEFA;">Social Media</button>
+        <button onclick="resetBars()" style="background-color: #333; color: white;">Reset Chart</button>
+    </div>
+
+    <script>
+        // --- Core Configuration ---
+        let scene, camera, renderer, controls;
+        const barMeshes = [];
+        const BAR_COUNT = 6;
+        const BAR_WIDTH = 0.5;
+        const BAR_GAP = 0.4;
+        const WALL_DEPTH = -5; // Z coordinate of the wall
+        
+        // Target height and step increments
+        const MAX_CO2E_HEIGHT = 5; 
+        const STEP_INCREMENTS = [1.5, 0.5, 0.4, 0.2, 0.04, 0.01]; 
+        let currentHeights = [0, 0, 0, 0, 0, 0];
+        const barColors = [0xFF4500, 0xFF8C00, 0xFFD700, 0x90EE90, 0x1E90FF, 0x87CEFA];
+        
+        // Trace variables
+        let travelingParticle = null;
+        let traceTargetIndex = -1;
+        let travelProgress = 0;
+        const TRAVEL_SPEED = 0.05;
+        
+        // --- Scene Initialization ---
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x101010); 
+
+            // Camera and Controls
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, 3, 7); // Positioned slightly above center
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.getElementById('three-container').appendChild(renderer.domElement);
+            
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.target.set(0, 2, WALL_DEPTH / 2); // Focus on the center of the room
+            controls.update();
+
+            // Lighting
+            scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+            const light = new THREE.DirectionalLight(0xffffff, 0.8);
+            light.position.set(5, 5, 5);
+            scene.add(light);
+
+            // Create Floor
+            const floor = new THREE.Mesh(
+                new THREE.PlaneGeometry(15, 10),
+                new THREE.MeshLambertMaterial({ color: 0x333333, side: THREE.DoubleSide })
+            );
+            floor.rotation.x = -Math.PI / 2; // Rotate to horizontal
+            floor.position.y = 0;
+            floor.position.z = WALL_DEPTH / 2; 
+            scene.add(floor);
+
+            // Create Wall
+            const wall = new THREE.Mesh(
+                new THREE.PlaneGeometry(15, 10),
+                new THREE.MeshLambertMaterial({ color: 0x1a1a1a, side: THREE.DoubleSide })
+            );
+            wall.position.y = 5; 
+            wall.position.z = WALL_DEPTH; // Placed at the back
+            scene.add(wall);
+
+            // Create Wall Bar Chart
+            createBars();
+
+            // Bind Events
+            window.addEventListener('resize', onWindowResize, false);
+            document.querySelectorAll('#controls button[data-action]').forEach(button => {
+                button.addEventListener('click', onZoneStep);
+            });
+        }
+
+        // --- Bar Chart Creation Function ---
+        function createBars() {
+            const totalWidth = BAR_COUNT * BAR_WIDTH + (BAR_COUNT - 1) * BAR_GAP;
+            const startX = -totalWidth / 2 + BAR_WIDTH / 2;
+
+            for (let i = 0; i < BAR_COUNT; i++) {
+                const height = 0.01; 
+                const geometry = new THREE.BoxGeometry(BAR_WIDTH, height, 0.1); // Small Z depth
+                const material = new THREE.MeshLambertMaterial({ color: barColors[i] }); 
+                
+                const bar = new THREE.Mesh(geometry, material);
+                
+                // Position on the wall, bottom aligned to floor (Y=0)
+                bar.position.set(
+                    startX + i * (BAR_WIDTH + BAR_GAP), 
+                    height / 2, 
+                    WALL_DEPTH + 0.05 // Slightly in front of the wall
+                );
+                
+                bar.userData = { targetHeight: MAX_CO2E_HEIGHT * STEP_INCREMENTS[i] }; 
+                
+                scene.add(bar);
+                barMeshes.push(bar);
+            }
+        }
+
+        // --- Interaction Trigger ---
+        function onZoneStep(event) {
+            const index = parseInt(event.target.getAttribute('data-action'), 10);
+            
+            // Ignore if a particle is already traveling
+            if (travelingParticle) return; 
+
+            // 1. Create the Particle
+            const particleGeometry = new THREE.SphereGeometry(0.1, 8, 8);
+            const particleMaterial = new THREE.MeshBasicMaterial({ color: barColors[index], emissive: barColors[index] });
+            travelingParticle = new THREE.Mesh(particleGeometry, particleMaterial);
+            
+            // Calculate particle start position (on the floor, corresponding to the bar's X position, Z=4)
+            const totalWidth = BAR_COUNT * BAR_WIDTH + (BAR_COUNT - 1) * BAR_GAP;
+            const startX = -totalWidth / 2 + BAR_WIDTH / 2;
+            travelingParticle.position.set(startX + index * (BAR_WIDTH + BAR_GAP), 0.1, 4); // Start closer to the camera (Z=4)
+            
+            scene.add(travelingParticle);
+            
+            // Set trace target
+            traceTargetIndex = index;
+            travelProgress = 0;
+        }
+
+        // --- Animation Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // 1. Trace Animation (Forward → Upward)
+            if (travelingParticle) {
+                travelProgress += TRAVEL_SPEED;
+                const index = traceTargetIndex;
+                const bar = barMeshes[index];
+                
+                const finalX = bar.position.x;
+                const finalZ = WALL_DEPTH + 0.05;
+                const finalY = currentHeights[index] + 0.1; // Target height (top of the current bar)
+
+                if (travelProgress < 1.0) {
+                    // Phase 1: Move Forward (Floor to Wall Base)
+                    // Interpolate Z from 4 (start) to finalZ (wall)
+                    travelingParticle.position.z = THREE.MathUtils.lerp(4, finalZ, travelProgress);
+                    travelingParticle.position.x = finalX;
+                    travelingParticle.position.y = 0.1; // Stays on the floor plane
+                    
+                } else if (travelProgress < 2.0) {
+                    // Phase 2: Move Upward (Wall Base to Bar Top)
+                    const upProgress = travelProgress - 1.0;
+                    // Interpolate Y from 0.1 (base) to finalY (target bar top)
+                    travelingParticle.position.y = THREE.MathUtils.lerp(0.1, finalY, upProgress);
+                    travelingParticle.position.x = finalX;
+                    travelingParticle.position.z = finalZ;
+                    
+                } else {
+                    // Trace End: Update the bar height
+                    updateBarHeight(index);
+
+                    // Remove the particle
+                    scene.remove(travelingParticle);
+                    travelingParticle.geometry.dispose();
+                    travelingParticle.material.dispose();
+                    travelingParticle = null;
+                    traceTargetIndex = -1;
+                }
+            }
+
+            // 2. Smoothly Update Wall Bar Heights
+            barMeshes.forEach((mesh, index) => {
+                const target = currentHeights[index];
+                const current = mesh.scale.y * mesh.geometry.parameters.height;
+                const newHeight = current + (target - current) * 0.1;
+
+                if (Math.abs(newHeight - current) > 0.001) {
+                    mesh.scale.y = newHeight / mesh.geometry.parameters.height; 
+                    mesh.position.y = (newHeight / 2); // Keep the base on the floor
+                }
+            });
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        
+        // --- Bar Height Update Logic ---
+        function updateBarHeight(index) {
+            // Increment the current height
+            const stepIncrement = STEP_INCREMENTS[index];
+            
+            currentHeights[index] += stepIncrement;
+            currentHeights[index] = Math.min(currentHeights[index], MAX_CO2E_HEIGHT * 2); // Cap max value
+
+            // Add a glow effect to emphasize data reception
+            const mesh = barMeshes[index];
+            mesh.material.emissive.setHex(barColors[index]);
+
+            // Restore color after a short delay
+            setTimeout(() => {
+                mesh.material.emissive.setHex(0x000000); 
+            }, 100); 
+        }
+
+        // --- Utility Functions ---
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        window.resetBars = function() {
+            currentHeights = [0, 0, 0, 0, 0, 0];
+        }
+
+        init();
+        animate();
+    </script>
+</body>
+</html>
