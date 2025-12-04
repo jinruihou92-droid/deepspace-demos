@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>Segment 1: Kantele 神话森林探索 (V2.1 目标版)</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'SimSun', Arial, sans-serif; }
+        #three-container { 
+            position: absolute; 
+            top: 0; left: 0; 
+            width: 100%; 
+            height: 100%; 
+        }
+        #story-overlay {
+            position: fixed;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 20;
+            padding: 15px 30px;
+            background: rgba(0, 0, 0, 0.7);
+            color: #FFD700; /* Gold */
+            border: 2px solid #FFD700;
+            border-radius: 10px;
+            max-width: 70%;
+            text-align: center;
+            font-size: 1.2em;
+            box-shadow: 0 0 20px rgba(255, 215, 0, 0.5); 
+        }
+        
+        /* --- 新增 和谐能量仪表样式 --- */
+        #harmony-status {
+            position: fixed;
+            top: 150px; /* 放在故事框下方 */
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 20;
+            width: 400px;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 10px;
+            border-radius: 5px;
+            border: 1px solid #FFD700;
+            display: none; /* 初始隐藏 */
+        }
+        #harmony-meter-bar {
+            height: 20px;
+            width: 0;
+            background: linear-gradient(90deg, #FFD700 0%, #FF4500 100%);
+            border-radius: 3px;
+            transition: width 0.5s ease-out;
+            box-shadow: 0 0 10px rgba(255, 165, 0, 0.8);
+        }
+        #harmony-label {
+            color: white;
+            font-size: 0.9em;
+            margin-bottom: 5px;
+        }
+        
+        #controls {
+            position: fixed;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            padding: 15px;
+            background: rgba(0, 0, 0, 0.8);
+            border-radius: 8px;
+            text-align: center;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 5px;
+            font-size: 1em;
+            cursor: pointer;
+            border: 2px solid #FFD700;
+            background-color: #333;
+            color: #FFD700;
+            border-radius: 8px;
+            transition: all 0.1s ease;
+        }
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+    <div id="three-container"></div>
+    <div id="story-overlay"></div>
+
+    <div id="harmony-status">
+        <div id="harmony-label">和谐能量 (Harmony Energy): 0%</div>
+        <div id="harmony-meter-bar"></div>
+    </div>
+
+    <div id="controls">
+        <button id="next-step">继续故事 (Next)</button>
+        <button id="short-step" data-action="short" disabled>短踏步 (Short Note)</button>
+        <button id="long-step" data-action="long" disabled>长踏步 (Long Note)</button>
+        <button id="collective-step" data-action="collective" disabled>集体踏步 (Harmony)</button>
+    </div>
+
+    <script>
+        // --- 核心配置与变量 ---
+        let scene, camera, renderer, controls;
+        let audioContext = null;
+        let storyStep = 0;
+        let kanteleFrame = null;
+        let particleSystem = null;
+        const BIRCH_POSITION = new THREE.Vector3(0, 0, 0);
+        
+        // --- 游戏目标变量 ---
+        let harmonyLevel = 0;
+        const HARMONY_GOAL = 100; // 目标值
+        const HARMONY_INCREMENT = 15; // 每次集体踏步增加 15%
+        let gameActive = false;
+        
+        // Kantele 互动数据
+        const INTERACTION_POINTS = [
+            { type: 'short', frequency: 660, duration: 0.2, color: 0xFFD700, visualScale: 1.0, growthRate: 0.05 },
+            { type: 'long', frequency: 330, duration: 1.0, color: 0xFF8C00, visualScale: 1.5, growthRate: 0.1 },
+            { type: 'collective', frequency: [220, 277, 330], duration: 1.5, color: 0xFF4500, visualScale: 2.0, growthRate: 0.2 },
+        ];
+
+        // --- 故事文本 (新增过渡到 Segment 2 的文本) ---
+        const STORY_LINES = [
+            { 
+                text: "欢迎来到神话森林，故事从城市、文化和科技诞生之前开始。我们进入芬兰的文化和神话过去。", 
+                action: 'wait' 
+            },
+            { 
+                text: "传说中的吟游诗人 Väinämöinen 出现。他走向一棵**巨大的桦树**，当他触碰树干时...", 
+                action: 'spawn_tree' 
+            },
+            { 
+                text: "桦树框架出现在他手中！现在，请**协作点击 '集体踏步'** 来充满 **和谐能量仪表**！ (目标: 100%)", 
+                action: 'enable_controls' 
+            },
+            { 
+                text: "Kantele 的音乐已达到和谐顶点！森林开始闪烁，这是通往下一段旅程的信号...", 
+                action: 'transition_fanfare' 
+            },
+            { 
+                text: "Väinämöinen 站了起来，走向森林深处。地面上，一些蘑菇开始浮现。 Segment 2 开启：蘑菇采摘！", 
+                action: 'end' 
+            },
+        ];
+
+        // --- 初始化场景 (保持 V2.0 的丰富场景) ---
+        function init() {
+            // ... (场景设置、光照、地面、桦树等代码保持不变 - V2.0代码) ...
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x050505); 
+            scene.fog = new THREE.Fog(0x050505, 1, 40);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, 5, 12);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.getElementById('three-container').appendChild(renderer.domElement);
+            
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.target.set(0, 2, 0); 
+            controls.update();
+
+            // 光照
+            const hemiLight = new THREE.HemisphereLight(0x4488ff, 0x080820, 0.8); scene.add(hemiLight);
+            const spotLight = new THREE.SpotLight(0xFFD700, 3, 30, Math.PI / 8, 0.8, 2);
+            spotLight.position.set(0, 15, 0);
+            spotLight.target.position.set(0, 0, 0);
+            spotLight.castShadow = true;
+            spotLight.shadow.mapSize.width = 1024;
+            spotLight.shadow.mapSize.height = 1024;
+            scene.add(spotLight); scene.add(spotLight.target);
+            const ambient = new THREE.AmbientLight(0x404040, 0.5); scene.add(ambient);
+
+            // 地面
+            const floor = new THREE.Mesh(
+                new THREE.PlaneGeometry(40, 40),
+                new THREE.MeshStandardMaterial({ 
+                    color: 0x102510, 
+                    roughness: 0.8,
+                    metalness: 0.1 
+                })
+            );
+            floor.rotation.x = -Math.PI / 2;
+            floor.position.y = 0;
+            floor.receiveShadow = true;
+            scene.add(floor);
+
+            createParticleSystem();
+            
+            // 绑定事件
+            window.addEventListener('resize', onWindowResize, false);
+            document.getElementById('next-step').addEventListener('click', nextStoryStep);
+            document.querySelectorAll('#controls button[data-action]').forEach(button => {
+                button.addEventListener('click', onZoneStep);
+            });
+            
+            nextStoryStep();
+        }
+
+        // --- 故事步骤控制 (修改: 移除自动推进，改由游戏目标推进) ---
+        function nextStoryStep() {
+            if (storyStep >= STORY_LINES.length) {
+                 // 游戏结束，可以切换到 Segment 2
+                return;
+            }
+            
+            const current = STORY_LINES[storyStep];
+            document.getElementById('story-overlay').innerHTML = current.text;
+
+            switch (current.action) {
+                case 'wait':
+                    document.getElementById('next-step').disabled = false;
+                    break;
+                case 'spawn_tree':
+                    createBirchTree();
+                    document.getElementById('next-step').disabled = false;
+                    break;
+                case 'enable_controls':
+                    // 激活游戏模式
+                    gameActive = true;
+                    document.getElementById('harmony-status').style.display = 'block';
+                    document.getElementById('next-step').disabled = true; // 必须通过游戏目标推进
+                    document.getElementById('short-step').disabled = false;
+                    document.getElementById('long-step').disabled = false;
+                    document.getElementById('collective-step').disabled = false;
+                    createKanteleFrame();
+                    break;
+                case 'transition_fanfare':
+                    // 游戏目标达成，触发华丽的过渡效果
+                    gameActive = false;
+                    document.getElementById('harmony-status').style.boxShadow = '0 0 50px #FFD700'; // 仪表发光
+                    document.getElementById('next-step').disabled = false;
+                    // 在这里可以添加更多视觉和声音的华丽效果...
+                    break;
+                case 'end':
+                    // 模拟切换场景
+                    document.getElementById('next-step').disabled = true; 
+                    document.getElementById('story-overlay').innerHTML = "场景切换中... 正在进入蘑菇森林...";
+                    // 实际项目中会在这里调用场景切换函数
+                    return;
+            }
+            storyStep++;
+        }
+
+        // --- 游戏目标检查函数 ---
+        function checkHarmonyGoal() {
+            if (!gameActive) return;
+            
+            // 确保和谐度不超过 100
+            harmonyLevel = Math.min(harmonyLevel, HARMONY_GOAL);
+            
+            // 更新仪表盘
+            const meterBar = document.getElementById('harmony-meter-bar');
+            const meterLabel = document.getElementById('harmony-label');
+            const percentage = Math.round((harmonyLevel / HARMONY_GOAL) * 100);
+            
+            meterBar.style.width = `${percentage}%`;
+            meterLabel.innerHTML = `和谐能量 (Harmony Energy): ${percentage}%`;
+            
+            // 达成目标
+            if (harmonyLevel >= HARMONY_GOAL) {
+                gameActive = false;
+                // 禁用所有互动按钮
+                document.getElementById('short-step').disabled = true;
+                document.getElementById('long-step').disabled = true;
+                document.getElementById('collective-step').disabled = true;
+                
+                // 自动推进到过渡步骤
+                storyStep = STORY_LINES.findIndex(s => s.action === 'transition_fanfare');
+                nextStoryStep();
+            }
+        }
+        
+        // --- 互动触发 (修改: 增加和谐度逻辑) ---
+        function onZoneStep(event) {
+            if (!audioContext) {
+                 audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            
+            const action = event.target.getAttribute('data-action');
+            const data = INTERACTION_POINTS.find(p => p.type === action);
+
+            if (data) {
+                // 播放声音 (保持不变)
+                if (Array.isArray(data.frequency)) {
+                    data.frequency.forEach(f => playNote(f, data.duration));
+                } else {
+                    playNote(data.frequency, data.duration);
+                }
+                
+                // 触发视觉反馈：Kantele 发光和增长 (保持不变)
+                triggerKanteleVisual(data.color, data.visualScale, data.growthRate);
+
+                // --- 新增游戏逻辑 ---
+                if (gameActive && action === 'collective') {
+                    harmonyLevel += HARMONY_INCREMENT;
+                    checkHarmonyGoal();
+                }
+            }
+        }
+        
+        // --- 粒子系统, Kantele 创建, 声音逻辑, 辅助函数 (保持不变) ---
+        function createParticleSystem() {
+            const particleCount = 1000;
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(particleCount * 3);
+            const colors = new Float32Array(particleCount * 3);
+            const color = new THREE.Color(0xBBFFBB);
+
+            for (let i = 0; i < particleCount; i++) {
+                positions[i * 3 + 0] = (Math.random() - 0.5) * 30;
+                positions[i * 3 + 1] = Math.random() * 15;
+                positions[i * 3 + 2] = (Math.random() - 0.5) * 30;
+                color.setHex(0xFFD700);
+                color.toArray(colors, i * 3);
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.1,
+                vertexColors: true,
+                blending: THREE.AdditiveBlending,
+                transparent: true,
+                sizeAttenuation: true
+            });
+
+            particleSystem = new THREE.Points(geometry, material);
+            scene.add(particleSystem);
+        }
+        
+        function createBirchTree() {
+            const trunkGeo = new THREE.CylinderGeometry(0.5, 0.5, 8, 12);
+            const trunkMat = new THREE.MeshStandardMaterial({ 
+                color: 0xeeeeee,
+                emissive: 0x101010,
+                roughness: 0.5 
+            });
+            const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+            trunk.position.copy(BIRCH_POSITION);
+            trunk.position.y = 4;
+            trunk.castShadow = true;
+            trunk.receiveShadow = true;
+            scene.add(trunk);
+        }
+
+        function createKanteleFrame() {
+            const material = new THREE.LineBasicMaterial({ color: 0xFFD700, linewidth: 8 });
+            const points = [];
+            
+            points.push(new THREE.Vector3(-1, 0, 0));
+            points.push(new THREE.Vector3(1, 0, 0));
+            points.push(new THREE.Vector3(1.5, 1, 0));
+            points.push(new THREE.Vector3(0, 2, 0));
+            points.push(new THREE.Vector3(-1.5, 1, 0));
+            points.push(new THREE.Vector3(-1, 0, 0));
+
+            const geometry = new THREE.BufferGeometry().setFromPoints(points);
+            kanteleFrame = new THREE.Line(geometry, material);
+            kanteleFrame.position.set(1.5, 3, -1); 
+            kanteleFrame.rotation.y = Math.PI / 4;
+            kanteleFrame.userData.baseScale = 0.5;
+            kanteleFrame.scale.setScalar(kanteleFrame.userData.baseScale);
+            scene.add(kanteleFrame);
+        }
+        
+        function playNote(frequency, duration) {
+            if (!audioContext) return;
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+
+            oscillator.type = 'sine'; 
+            oscillator.frequency.setValueAtTime(frequency, audioContext.currentTime);
+
+            gainNode.gain.setValueAtTime(0, audioContext.currentTime);
+            gainNode.gain.linearRampToValueAtTime(0.5, audioContext.currentTime + 0.01);
+            gainNode.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + duration);
+
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+
+            oscillator.start();
+            oscillator.stop(audioContext.currentTime + duration);
+        }
+        
+        let currentScaleFactor = 1.0;
+        function triggerKanteleVisual(color, visualScale, growthRate) {
+            if (!kanteleFrame) return;
+
+            kanteleFrame.material.color.setHex(color); 
+            kanteleFrame.material.emissive.setHex(color); 
+            
+            currentScaleFactor = Math.min(currentScaleFactor + growthRate, 5.0);
+            kanteleFrame.userData.targetScale = kanteleFrame.userData.baseScale * currentScaleFactor;
+
+            setTimeout(() => {
+                kanteleFrame.material.color.setHex(0xFFD700);
+                kanteleFrame.material.emissive.setHex(0x000000); 
+            }, 300);
+            
+            if (particleSystem) {
+                particleSystem.rotation.y += 0.1;
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (kanteleFrame && kanteleFrame.userData.targetScale) {
+                kanteleFrame.scale.x += (kanteleFrame.userData.targetScale - kanteleFrame.scale.x) * 0.05;
+                kanteleFrame.scale.y += (kanteleFrame.userData.targetScale - kanteleFrame.scale.y) * 0.05;
+                kanteleFrame.scale.z += (kanteleFrame.userData.targetScale - kanteleFrame.scale.z) * 0.05;
+                
+                kanteleFrame.rotation.y += 0.005;
+            }
+            
+            if (particleSystem) {
+                particleSystem.position.y += 0.005;
+                if (particleSystem.position.y > 5) {
+                    particleSystem.position.y = -5;
+                }
+                particleSystem.rotation.y += 0.001;
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        init();
+        animate();
+    </script>
+</body>
+</html>
